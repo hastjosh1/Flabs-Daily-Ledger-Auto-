@@ -27,21 +27,35 @@ function todayIso() {
 
 // Downloads today's sheet, writes both the .xlsx and today-sheet.js, and
 // returns the same payload shape the ledger expects: { date, fileName, fetchedAt, b64 }.
+//
+// Headless-first: normally no window appears at all. If the saved session has
+// expired, the Exports button never shows up headlessly (the login page is
+// there instead) — so we retry once with a VISIBLE window and a long timeout,
+// letting the user log in.
 async function fetchToday() {
+  try {
+    return await attempt({ headless: true, exportsTimeoutMs: 30 * 1000 });
+  } catch (e) {
+    console.log("Headless fetch didn't reach the export page (session expired?) — opening a visible window for login...");
+    return await attempt({ headless: false, exportsTimeoutMs: 5 * 60 * 1000 });
+  }
+}
+
+async function attempt({ headless, exportsTimeoutMs }) {
   const ctx = await chromium.launchPersistentContext(PROFILE_DIR, {
     channel: "chrome",
-    headless: false,
+    headless,
     viewport: { width: 1400, height: 900 },
     acceptDownloads: true,
   });
   try {
-    return await run(ctx);
+    return await run(ctx, exportsTimeoutMs);
   } finally {
     await ctx.close().catch(() => {});
   }
 }
 
-async function run(ctx) {
+async function run(ctx, exportsTimeoutMs) {
   const page = ctx.pages()[0] || (await ctx.newPage());
 
   await page.goto(ANALYSIS_URL, { waitUntil: "domcontentloaded" });
@@ -56,7 +70,7 @@ async function run(ctx) {
     .filter({ hasText: /export/i })
     .first();
   try {
-    await exportsBtn.waitFor({ state: "visible", timeout: 5 * 60 * 1000 });
+    await exportsBtn.waitFor({ state: "visible", timeout: exportsTimeoutMs });
   } catch (e) {
     // Maybe login landed on a dashboard instead of our page — one retry.
     await page.goto(ANALYSIS_URL, { waitUntil: "domcontentloaded" });
