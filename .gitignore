@@ -1,0 +1,13 @@
+node_modules/
+
+# Real Flabs session (logged-in cookies) — never commit
+flabs-fetch/chrome-profile/
+flabs-fetch/config.json
+
+# Real patient/billing data — never commit
+*.xlsx
+today-sheet.js
+
+# Build scratch
+build/bundle.js
+build/App.jsx
