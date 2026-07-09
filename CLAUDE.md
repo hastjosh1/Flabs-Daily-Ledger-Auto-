@@ -226,20 +226,35 @@ artifact it never exists, feature is dormant), `flabsSheetAsFile()` wraps the ba
 a File-like object so it flows through the **exact same `handleFile()` path** as a
 manually chosen file, including all merge logic. On startup (once `ready`), the sheet is
 auto-imported **only if its `date` equals the local today** — a stale file (yesterday's
-fetch) is never loaded silently. `Alt+L` (and the "Merge Flabs sheet" / "Load Flabs
-sheet" buttons on the Import screen) trigger the same import manually, e.g. to merge a
-re-fetched sheet after reopening a saved day. Uses local-date comparison, NOT
-`toISOString()` (UTC would be yesterday before 5:30 AM IST).
+fetch) is never loaded silently. Uses local-date comparison, NOT `toISOString()` (UTC
+would be yesterday before 5:30 AM IST).
 
-The fetch tool itself: persistent Chrome profile in `flabs-fetch/chrome-profile`
-(gitignored — KD logged in once; if the session expires the script waits up to 5 min on
-the login page). It reads `flabs-fetch/config.json` (gitignored; copy from
-`config.example.json`) for `ledgerDir` / `analysisUrl` so the tool is portable to other
-machines/labs. Flabs is an SPA — the login screen appears at the SAME url, so readiness
-is detected by waiting for the Exports button, not the URL. On success the .cmd
-auto-opens DailyLedger.html; verification tests live at `flabs-fetch/test-autoload.js`
-(run with `node test-autoload.js`, needs a `build/today-sheet.js` dated today — see
-"Rebuilding" below for the build dir).
+**Live refresh (Alt+L)**: `Alt+L` / the "Refresh from Flabs" toolbar button / the
+dropzone's Flabs button all call `refreshFromFlabs()`, which first tries the local fetch
+server at `http://127.0.0.1:8787/fetch-today` (`flabs-fetch/server.js` — a tiny
+localhost-only HTTP wrapper around the same Playwright fetch, started minimized by
+`Get Today Sheet.cmd`; it dedupes concurrent requests via an in-flight promise so double
+Alt+L can't race two Chromes on one profile). A fresh pull takes ~10-20s (a Chrome
+window flashes); the new sheet merges straight into the open ledger, assignments
+preserved. If the server isn't running it falls back to the cached
+`window.__FLABS_TODAY__` sheet with a warning toast. The buttons render even with no
+cached sheet (labelled "Fetch latest from Flabs"), since the live path works regardless.
+
+The fetch tool itself: shared logic in `flabs-fetch/fetch-lib.js` (used by both the
+`fetch-today.js` CLI and `server.js`); persistent Chrome profile in
+`flabs-fetch/chrome-profile` (gitignored — log in once; if the session expires the
+script waits up to 5 min on the login page). It reads `flabs-fetch/config.json`
+(gitignored; copy from `config.example.json`) for `ledgerDir` / `analysisUrl` so the
+tool is portable to other machines/labs. Flabs is an SPA — the login screen appears at
+the SAME url, so readiness is detected by waiting for the Exports button, not the URL.
+On success the .cmd starts server.js (minimized) and auto-opens DailyLedger.html.
+
+Verification tests: `flabs-fetch/test-autoload.js` (data-driven — computes expected
+counts/totals from the sheet files themselves, works any day; needs a
+`build/today-sheet.js` dated today) and `flabs-fetch/test-live-fetch.js` (drives a REAL
+Alt+L live pull; server.js must be running). Both contain machine-specific absolute
+paths — adjust before running elsewhere. Note both fetch REAL data if the server is up,
+so patient counts/totals in assertions must never be hardcoded.
 
 ## Rebuilding the standalone HTML
 

@@ -70,13 +70,23 @@ function isoToDisplay(iso) {
 }
 
 /* ---------------------------------------------------------------------- */
-/*  Auto-load of today's fetched Flabs sheet (standalone HTML only)       */
+/*  Flabs integration (standalone HTML only)                              */
 /* ---------------------------------------------------------------------- */
-// The fetch script (E:\DailyLedgerTools\flabs-fetch\fetch-today.js) writes
-// `today-sheet.js` next to the bundled DailyLedger.html; the HTML shell loads
-// it before the app bundle, and it sets
-//   window.__FLABS_TODAY__ = { date, fileName, fetchedAt, b64 }   (b64 = xlsx)
-// In the claude.ai artifact this global never exists, so all of this is dormant.
+// Two ways this ledger gets a Flabs sheet, both dormant in the claude.ai
+// artifact (window.__FLABS_TODAY__ never exists there, fetch to localhost
+// just fails silently):
+//
+// 1. Cached, on open: flabs-fetch/fetch-today.js (run via "Get Today Sheet.cmd")
+//    writes `today-sheet.js` next to DailyLedger.html; the HTML shell loads it
+//    before the app bundle, setting
+//      window.__FLABS_TODAY__ = { date, fileName, fetchedAt, b64 }   (b64 = xlsx)
+//    Auto-imported on startup only if `date` is today (see the effect below).
+//
+// 2. Live, on demand: Alt+L (or the Refresh/Load Flabs buttons) call
+//    fetchFlabsLive(), which hits flabs-fetch/server.js on localhost — a tiny
+//    HTTP wrapper around the same fetch that runs a fresh Playwright pull and
+//    returns the new sheet directly, no page reload needed. Falls back to the
+//    cached sheet above if the server isn't running.
 
 function getFlabsToday() {
   try {
@@ -105,6 +115,21 @@ function localTodayIso() {
   const d = new Date();
   const p = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+// Ask the local flabs-fetch server (server.js, started alongside the fetch
+// tool) to pull a brand-new sheet right now. Returns null if the server isn't
+// running or the fetch failed — callers fall back to the last-cached sheet.
+const FLABS_SERVER_URL = "http://127.0.0.1:8787/fetch-today";
+async function fetchFlabsLive() {
+  try {
+    const res = await fetch(FLABS_SERVER_URL);
+    const data = await res.json();
+    if (!res.ok || data.error || !data.b64) return null;
+    return data;
+  } catch (e) {
+    return null; // server not running, or request failed
+  }
 }
 
 /* ---------------------------------------------------------------------- */
@@ -187,6 +212,32 @@ export default function App() {
     handleFile(flabsSheetAsFile(flabsSheet));
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ---- Alt+L: pull a brand-new sheet from the live fetch server (server.js)
+  // and merge it in right away; falls back to the last-cached sheet (from
+  // Get Today Sheet.cmd) if the server isn't running.
+  const flabsFetchingRef = useRef(false);
+  async function refreshFromFlabs() {
+    if (flabsFetchingRef.current) return;
+    flabsFetchingRef.current = true;
+    showToast("Fetching latest sheet from Flabs…", "ok");
+    try {
+      const live = await fetchFlabsLive();
+      if (live) {
+        handleFile(flabsSheetAsFile(live));
+      } else if (flabsSheet) {
+        handleFile(flabsSheetAsFile(flabsSheet));
+        showToast(
+          `Live fetch server isn't running — loaded the last sheet fetched (${flabsSheet.fetchedAt || flabsSheet.date}). Run server.js for a fresh pull.`,
+          "warn"
+        );
+      } else {
+        showToast('No sheet available. Run "Get Today Sheet.cmd" or start server.js first.', "warn");
+      }
+    } finally {
+      flabsFetchingRef.current = false;
+    }
+  }
+
   // ---- global keyboard shortcuts (keyboard-first workflow) ----
   const keyCtx = useRef({});
   keyCtx.current = {
@@ -199,7 +250,7 @@ export default function App() {
     addDue: () => step === "summary" && addDueCollection(),
     addExp: () => step === "summary" && addExpense(),
     addPatient: () => step === "import" && rows.length > 0 && addManualPatient(),
-    loadFlabs: () => flabsSheet && handleFile(flabsSheetAsFile(flabsSheet)),
+    loadFlabs: refreshFromFlabs,
   };
   useEffect(() => {
     const onKey = (e) => {
@@ -800,7 +851,7 @@ export default function App() {
             removeRow={removeRow}
             onContinue={() => setStep("summary")}
             flabsSheet={flabsSheet}
-            onLoadFlabs={() => flabsSheet && handleFile(flabsSheetAsFile(flabsSheet))}
+            onLoadFlabs={refreshFromFlabs}
           />
         )}
 
@@ -849,7 +900,7 @@ export default function App() {
           <span><kbd>Alt+1/2/3</kbd> screens</span>
           <span><kbd>Alt+Enter</kbd> reconcile</span>
           <span><kbd>Alt+P</kbd> add patient</span>
-          <span><kbd>Alt+L</kbd> load/merge Flabs sheet</span>
+          <span><kbd>Alt+L</kbd> refresh &amp; merge from Flabs</span>
           <span><kbd>Alt+D</kbd> add due</span>
           <span><kbd>Alt+X</kbd> add expense</span>
           <span><kbd>Enter</kbd> in amount → next row</span>
@@ -1106,11 +1157,12 @@ function ImportScreen({
           <button className="ldg-primarybtn" onClick={() => fileInputRef.current?.click()}>
             Choose file
           </button>
-          {flabsSheet && (
-            <button className="ldg-ghostbtn" onClick={onLoadFlabs}>
-              <Download size={14} /> Load Flabs sheet from {isoToDisplay(flabsSheet.date)} (Alt+L)
-            </button>
-          )}
+          <button className="ldg-ghostbtn" onClick={onLoadFlabs}>
+            <Download size={14} />{" "}
+            {flabsSheet
+              ? `Load Flabs sheet from ${isoToDisplay(flabsSheet.date)} (Alt+L)`
+              : "Fetch latest from Flabs (Alt+L)"}
+          </button>
           <input
             ref={fileInputRef}
             type="file"
@@ -1136,15 +1188,17 @@ function ImportScreen({
                   onChange={(e) => setBillDateIso(e.target.value)}
                 />
               </label>
-              {flabsSheet && (
-                <button
-                  className="ldg-ghostbtn"
-                  onClick={onLoadFlabs}
-                  title={`Sheet of ${isoToDisplay(flabsSheet.date)}${flabsSheet.fetchedAt ? `, fetched ${flabsSheet.fetchedAt}` : ""}`}
-                >
-                  <Download size={14} /> Merge Flabs sheet
-                </button>
-              )}
+              <button
+                className="ldg-ghostbtn"
+                onClick={onLoadFlabs}
+                title={
+                  flabsSheet
+                    ? `Last cached: ${isoToDisplay(flabsSheet.date)}${flabsSheet.fetchedAt ? `, fetched ${flabsSheet.fetchedAt}` : ""}. Click to fetch fresh & merge.`
+                    : "Fetch a fresh sheet from Flabs and merge it in"
+                }
+              >
+                <Download size={14} /> Refresh from Flabs (Alt+L)
+              </button>
               <button className="ldg-ghostbtn" onClick={() => fileInputRef.current?.click()}>
                 <Upload size={14} /> Replace file
               </button>

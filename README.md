@@ -44,7 +44,12 @@ This writes:
 - `flabs-YYYY-MM-DD.xlsx` — the raw export
 - `today-sheet.js` — a small script the ledger loads on open to **auto-import today's
   sheet** (only if it's actually dated today; a stale file is never loaded silently).
-  Press `Alt+L` in the ledger to load/merge it manually at any time.
+
+The launcher also starts a small localhost-only server (`flabs-fetch/server.js`,
+port 8787). While it runs, pressing **`Alt+L`** in the open ledger pulls a **brand-new
+export from the LIS on the spot** and merges it in — new patients appended, existing
+assignments untouched, no reload needed. If the server isn't running, `Alt+L` falls
+back to re-loading the last fetched sheet.
 
 Both of those are gitignored too — they contain real patient/billing data and must
 never be committed or made public.
