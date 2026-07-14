@@ -32,8 +32,37 @@ import {
 /* ---------------------------------------------------------------------- */
 
 const ONLINE = "__ONLINE__";
+// Sentinel for "the sheet says paid, but the money was never actually
+// received" — KD marks these red as a reminder to fix the status in Flabs;
+// the amount is excluded from every collected/cash total.
+const DUE = "__DUE__";
 
-const receiverLabel = (r) => (r === ONLINE ? "Online" : r && r.trim() ? r : "—");
+const receiverLabel = (r) =>
+  r === ONLINE ? "Online" : r === DUE ? "Due" : r && r.trim() ? r : "—";
+
+// ---- receiver colours ----
+// Each staff member gets a stable colour from their name (hash → palette).
+// Green and red are deliberately NOT in the palette: green is reserved for
+// Online, red for Due.
+const STAFF_PALETTE = [
+  "#7C5CBF", "#C2703D", "#3D8BC2", "#B8447E", "#8A7B1F", "#0F8080",
+  "#A0522D", "#4668C5", "#8E44AD", "#C97B1D", "#2E86AB", "#6D6D9C",
+];
+const ONLINE_COLOR = "#1E7B3C"; // green
+const DUE_COLOR = "#C03434"; // red
+function staffColor(name) {
+  const s = String(name || "").trim().toLowerCase();
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return STAFF_PALETTE[h % STAFF_PALETTE.length];
+}
+function receiverColor(r) {
+  if (r === ONLINE) return ONLINE_COLOR;
+  if (r === DUE) return DUE_COLOR;
+  if (r && r.trim() && r !== "Unassigned") return staffColor(r);
+  return null;
+}
+const tint = (hex) => hex + "1C"; // ~11% alpha background wash
 
 const inr = (n) =>
   "\u20B9" +
@@ -139,6 +168,8 @@ async function fetchFlabsLive() {
 const K_STAFF = "ledger:staff-list";
 const K_INDEX = "ledger:saved-index";
 const K_RECORD = (iso) => `ledger:record:${iso}`;
+const K_DUEREG = "ledger:due-register"; // persistent across days
+const K_LASTBAK = "ledger:last-auto-backup";
 
 async function storageGet(key, fallback) {
   try {
@@ -184,6 +215,7 @@ export default function App() {
   const [expenses, setExpenses] = useState([]);
 
   const [savedIndex, setSavedIndex] = useState([]);
+  const [dueRegister, setDueRegister] = useState([]); // pending dues across days
   const [editingSavedDate, setEditingSavedDate] = useState(null);
   const [toast, setToast] = useState(null);
   const [fileName, setFileName] = useState("");
@@ -194,8 +226,10 @@ export default function App() {
     (async () => {
       const staff = await storageGet(K_STAFF, []);
       const index = await storageGet(K_INDEX, []);
+      const reg = await storageGet(K_DUEREG, []);
       setStaffList(staff);
       setSavedIndex(index);
+      setDueRegister(reg);
       setReady(true);
     })();
   }, []);
@@ -210,6 +244,56 @@ export default function App() {
     if (flabsSheet.date !== localTodayIso()) return;
     flabsAutoLoaded.current = true;
     handleFile(flabsSheetAsFile(flabsSheet));
+  }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- weekly auto-backup (standalone HTML only) ----
+  // If 7+ days since the last auto-backup, POST the full backup JSON to the
+  // local fetch server, which writes it into the "backups" folder next to
+  // DailyLedger.html. If the server isn't running we just remind and retry
+  // on the next open — the manual Export in History always works.
+  const autoBackupRan = useRef(false);
+  useEffect(() => {
+    if (!ready || autoBackupRan.current) return;
+    autoBackupRan.current = true;
+    (async () => {
+      const last = await storageGet(K_LASTBAK, null);
+      if (last && Date.now() - new Date(last).getTime() < 7 * 24 * 3600 * 1000) return;
+      // Let the "Loaded N patients" toast show first — backup is background,
+      // not time-critical, so it waits a few seconds before its own toast.
+      await new Promise((r) => setTimeout(r, 4000));
+      try {
+        const records = {};
+        for (const e of savedIndex) {
+          const r = await storageGet(K_RECORD(e.dateIso), null);
+          if (r) records[e.dateIso] = r;
+        }
+        const payload = {
+          app: "daily-ledger",
+          version: 3,
+          exportedAt: new Date().toISOString(),
+          staffList,
+          savedIndex,
+          dueRegister,
+          records,
+        };
+        const res = await fetch("http://127.0.0.1:8787/backup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) throw new Error("server " + res.status);
+        const info = await res.json();
+        await storageSet(K_LASTBAK, new Date().toISOString());
+        showToast(`Weekly auto-backup saved to backups\\${info.file}.`, "ok");
+      } catch (e) {
+        if (savedIndex.length > 0) {
+          showToast(
+            "Weekly backup is due but the helper isn't running — run Get Today Sheet.cmd, or use Export backup in History.",
+            "warn"
+          );
+        }
+      }
+    })();
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- Alt+L: pull a brand-new sheet from the live fetch server (server.js)
@@ -409,7 +493,8 @@ export default function App() {
 
       const nextAssign = {};
       finalRows.forEach((r) => {
-        nextAssign[r.id] = assignments[r.id] || { receiver: "", visitPerson: "", visitAmount: "" };
+        nextAssign[r.id] =
+          assignments[r.id] || { receiver: "", visitPerson: "", visitAmount: "", splitOnline: "" };
       });
 
       setRows(finalRows);
@@ -439,12 +524,16 @@ export default function App() {
 
   function setAssignField(rowId, field, value) {
     setAssignments((prev) => {
-      const cur = prev[rowId] || { receiver: "", visitPerson: "", visitAmount: "" };
+      const cur = prev[rowId] || { receiver: "", visitPerson: "", visitAmount: "", splitOnline: "" };
       const next = { ...cur, [field]: value };
       // clear visit info if switching away from Online
       if (field === "receiver" && value !== ONLINE) {
         next.visitPerson = "";
         next.visitAmount = "";
+      }
+      // split-online only applies to a staff receiver (cash person)
+      if (field === "receiver" && (value === ONLINE || value === DUE || !value)) {
+        next.splitOnline = "";
       }
       return { ...prev, [rowId]: next };
     });
@@ -475,7 +564,10 @@ export default function App() {
         commission: 0,
       },
     ]);
-    setAssignments((prev) => ({ ...prev, [id]: { receiver: "", visitPerson: "", visitAmount: "" } }));
+    setAssignments((prev) => ({
+      ...prev,
+      [id]: { receiver: "", visitPerson: "", visitAmount: "", splitOnline: "" },
+    }));
     setTimeout(() => {
       const els = document.querySelectorAll("[data-manual-name]");
       if (els.length) els[els.length - 1].focus();
@@ -517,7 +609,70 @@ export default function App() {
     );
   }
   function removeDueCollection(id) {
-    setDueCollections((prev) => prev.filter((d) => d.id !== id));
+    // if this entry was pulled from the due register, put it back to pending
+    const d = dueCollections.find((x) => x.id === id);
+    if (d && d.regId) {
+      persistDueRegister(
+        dueRegister.map((e) =>
+          e.id === d.regId ? { ...e, cleared: false, clearedAt: undefined, clearedOn: undefined } : e
+        )
+      );
+    }
+    setDueCollections((prev) => prev.filter((x) => x.id !== id));
+  }
+
+  /* ---------------- due register (pending dues across days) ---------------- */
+
+  async function persistDueRegister(next) {
+    setDueRegister(next);
+    await storageSet(K_DUEREG, next);
+  }
+
+  function addToDueRegister(entry) {
+    const dup = dueRegister.some(
+      (e) =>
+        !e.cleared &&
+        e.patient.toLowerCase() === entry.patient.toLowerCase() &&
+        e.fromDateIso === entry.fromDateIso
+    );
+    if (dup) {
+      showToast(`${entry.patient} is already in the due register.`, "warn");
+      return;
+    }
+    persistDueRegister([
+      ...dueRegister,
+      { id: uid("reg"), addedAt: new Date().toISOString(), cleared: false, ...entry },
+    ]);
+    showToast(`${entry.patient} (${inr(entry.amount)}) added to the due register.`, "ok");
+  }
+
+  function removeFromDueRegister(id) {
+    persistDueRegister(dueRegister.filter((e) => e.id !== id));
+  }
+
+  // Pull a pending register entry into today's due collections. The amount
+  // stays editable there — sometimes a discount is agreed afterwards.
+  function collectFromRegister(entry) {
+    setDueCollections((prev) => [
+      ...prev,
+      {
+        id: uid("due"),
+        amount: String(entry.amount),
+        receiver: "",
+        visitPerson: "",
+        visitAmount: "",
+        note: `${entry.patient} (due from ${isoToDisplay(entry.fromDateIso)})`,
+        regId: entry.id,
+      },
+    ]);
+    persistDueRegister(
+      dueRegister.map((e) =>
+        e.id === entry.id
+          ? { ...e, cleared: true, clearedAt: new Date().toISOString(), clearedOn: billDateIso }
+          : e
+      )
+    );
+    showToast(`Collecting ${entry.patient}'s due — pick who received it (amount editable).`, "ok");
   }
 
   function addExpense() {
@@ -558,17 +713,28 @@ export default function App() {
     let onlineFromBills = 0;
     let onlineFromDue = 0;
     let onlineVisitTotal = 0;
+    let splitOnlineTotal = 0;
+    let markedDueCount = 0;
+    let markedDueAmount = 0;
     const onlineVisits = []; // { person, amount, source }
 
     rows.forEach((r) => {
       const rNet = Number(r.net) || 0;
       const rPaid = Number(r.paid) || 0;
       const rDue = Number(r.due) || 0;
+      const a = assignments[r.id] || {};
       netBilled += rNet;
-      paidFromBills += rPaid;
       dueOutstanding += rDue;
+      // Marked DUE: the sheet says paid, but the money was never received —
+      // exclude it from every collected total and count it as due instead.
+      if (rPaid > 0 && a.receiver === DUE) {
+        markedDueCount += 1;
+        markedDueAmount += rPaid;
+        dueOutstanding += rPaid;
+        return;
+      }
+      paidFromBills += rPaid;
       if (rPaid > 0) {
-        const a = assignments[r.id] || {};
         if (!a.receiver) {
           unassignedPaidCount += 1;
           unassignedPaidAmount += rPaid;
@@ -582,7 +748,14 @@ export default function App() {
             onlineVisits.push({ person: a.visitPerson, amount: vAmt, source: r.patient });
           }
         } else {
-          ensure(a.receiver).cashFromBills += rPaid;
+          // Staff receiver — part of the payment may have come online (UPI)
+          // while the rest was handed over as cash (split payment).
+          const split = Math.min(Math.max(Number(a.splitOnline) || 0, 0), rPaid);
+          if (split > 0) {
+            onlineFromBills += split;
+            splitOnlineTotal += split;
+          }
+          ensure(a.receiver).cashFromBills += rPaid - split;
         }
       }
     });
@@ -644,6 +817,9 @@ export default function App() {
       netCashToDeposit,
       unassignedPaidCount,
       unassignedPaidAmount,
+      splitOnlineTotal,
+      markedDueCount,
+      markedDueAmount,
       receiverRows,
     };
   }, [rows, assignments, dueCollections, expenses]);
@@ -696,12 +872,13 @@ export default function App() {
     const normAssign = {};
     Object.entries(record.assignments || {}).forEach(([k, a]) => {
       if (a && a.mode === "online" && a.receiver !== ONLINE) {
-        normAssign[k] = { receiver: ONLINE, visitPerson: "", visitAmount: "" };
+        normAssign[k] = { receiver: ONLINE, visitPerson: "", visitAmount: "", splitOnline: "" };
       } else {
         normAssign[k] = {
           receiver: a?.receiver || "",
           visitPerson: a?.visitPerson || "",
           visitAmount: a?.visitAmount || "",
+          splitOnline: a?.splitOnline || "",
         };
       }
     });
@@ -742,10 +919,11 @@ export default function App() {
     }
     const payload = {
       app: "daily-ledger",
-      version: 2,
+      version: 3, // v3 adds dueRegister
       exportedAt: new Date().toISOString(),
       staffList,
       savedIndex,
+      dueRegister,
       records,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -788,6 +966,15 @@ export default function App() {
         ...data.savedIndex.filter((e) => importedDates.has(e.dateIso)),
         ...savedIndex.filter((e) => !importedDates.has(e.dateIso)),
       ].sort((a, b) => (a.dateIso < b.dateIso ? 1 : -1));
+
+      // v3 backups carry the due register — merge by id (backup wins)
+      if (Array.isArray(data.dueRegister)) {
+        const byId = new Map(dueRegister.map((e) => [e.id, e]));
+        data.dueRegister.forEach((e) => e && e.id && byId.set(e.id, e));
+        const mergedReg = [...byId.values()];
+        setDueRegister(mergedReg);
+        await storageSet(K_DUEREG, mergedReg);
+      }
 
       setStaffList(mergedStaff);
       setSavedIndex(mergedIndex);
@@ -852,6 +1039,8 @@ export default function App() {
             onContinue={() => setStep("summary")}
             flabsSheet={flabsSheet}
             onLoadFlabs={refreshFromFlabs}
+            dueRegister={dueRegister}
+            onAddToRegister={addToDueRegister}
           />
         )}
 
@@ -868,6 +1057,9 @@ export default function App() {
             addExpense={addExpense}
             updateExpense={updateExpense}
             removeExpense={removeExpense}
+            dueRegister={dueRegister}
+            onCollectFromRegister={collectFromRegister}
+            onRemoveFromRegister={removeFromDueRegister}
             onBack={() => setStep("import")}
             onSave={handleSave}
             onPrint={printReport}
@@ -1038,17 +1230,22 @@ function typeToPick(e, options, currentValue, apply) {
   apply(next.value);
 }
 
-function ReceiverSelect({ value, onChange, staffList, allowOnline = true }) {
+function ReceiverSelect({ value, onChange, staffList, allowOnline = true, allowDue = false }) {
   const options = [
     ...staffList.map((s) => ({ label: s, value: s })),
     ...(allowOnline ? [{ label: "Online", value: ONLINE }] : []),
+    ...(allowDue ? [{ label: "Due — not actually paid", value: DUE }] : []),
   ];
+  const col = receiverColor(value);
   return (
     <select
       value={value || ""}
       onChange={(e) => onChange(e.target.value)}
       onKeyDown={(e) => typeToPick(e, options, value, onChange)}
-      className={!value ? "is-empty" : value === ONLINE ? "is-online" : ""}
+      className={
+        !value ? "is-empty" : value === ONLINE ? "is-online" : value === DUE ? "is-due" : "is-staff"
+      }
+      style={col ? { borderColor: col, background: tint(col), color: col, fontWeight: 600 } : undefined}
     >
       <option value="">Choose…</option>
       {options.map((o) => (
@@ -1117,11 +1314,20 @@ function ImportScreen({
   onContinue,
   flabsSheet,
   onLoadFlabs,
+  dueRegister,
+  onAddToRegister,
 }) {
   const [dragOver, setDragOver] = useState(false);
 
   const paidRows = rows.filter((r) => r.paid > 0);
   const unassigned = paidRows.filter((r) => !(assignments[r.id] && assignments[r.id].receiver));
+  const inRegister = (r) =>
+    dueRegister.some(
+      (e) =>
+        !e.cleared &&
+        e.patient.toLowerCase() === String(r.patient || "").toLowerCase() &&
+        e.fromDateIso === billDateIso
+    );
 
   return (
     <main className="ldg-main">
@@ -1335,26 +1541,71 @@ function ImportScreen({
                           )}
                         </td>
                         <td>
-                          {isFullyDue ? (
-                            <span className="ldg-muted">{rDue > 0 ? "Fully due" : "No payment"}</span>
-                          ) : (
-                            <div className="ldg-receive-cell">
-                              <ReceiverSelect
-                                value={a.receiver}
-                                onChange={(v) => setAssignField(r.id, "receiver", v)}
-                                staffList={staffList}
-                              />
-                              {a.receiver === ONLINE && (
-                                <VisitFields
-                                  visitPerson={a.visitPerson}
-                                  visitAmount={a.visitAmount}
+                          <div className="ldg-receive-cell">
+                            {isFullyDue ? (
+                              rDue > 0 ? (
+                                <span className="ldg-due-pill">Due</span>
+                              ) : (
+                                <span className="ldg-muted">No payment</span>
+                              )
+                            ) : (
+                              <>
+                                <ReceiverSelect
+                                  value={a.receiver}
+                                  onChange={(v) => setAssignField(r.id, "receiver", v)}
                                   staffList={staffList}
-                                  onPerson={(v) => setAssignField(r.id, "visitPerson", v)}
-                                  onAmount={(v) => setAssignField(r.id, "visitAmount", v)}
+                                  allowDue
                                 />
-                              )}
-                            </div>
-                          )}
+                                {a.receiver === ONLINE && (
+                                  <VisitFields
+                                    visitPerson={a.visitPerson}
+                                    visitAmount={a.visitAmount}
+                                    staffList={staffList}
+                                    onPerson={(v) => setAssignField(r.id, "visitPerson", v)}
+                                    onAmount={(v) => setAssignField(r.id, "visitAmount", v)}
+                                  />
+                                )}
+                                {a.receiver === DUE && (
+                                  <span className="ldg-due-flag">
+                                    not received — fix status in Flabs
+                                  </span>
+                                )}
+                                {a.receiver &&
+                                  a.receiver !== ONLINE &&
+                                  a.receiver !== DUE && (
+                                    <input
+                                      type="number"
+                                      className="mono num-input ldg-split-input"
+                                      placeholder="₹ online part"
+                                      title="Part of this payment that came online / UPI — the rest stays as this person's cash"
+                                      value={a.splitOnline || ""}
+                                      onChange={(e) =>
+                                        setAssignField(r.id, "splitOnline", e.target.value)
+                                      }
+                                    />
+                                  )}
+                              </>
+                            )}
+                            {(rDue > 0 || a.receiver === DUE) &&
+                              (inRegister(r) ? (
+                                <span className="ldg-reg-tag">in due register</span>
+                              ) : (
+                                <button
+                                  className="ldg-regbtn"
+                                  title="Track this patient's due in the register (collect it any later day from Reconcile)"
+                                  onClick={() =>
+                                    onAddToRegister({
+                                      patient: r.patient,
+                                      doctor: r.doctor || "",
+                                      amount: rDue + (a.receiver === DUE ? rPaid : 0),
+                                      fromDateIso: billDateIso,
+                                    })
+                                  }
+                                >
+                                  + due register
+                                </button>
+                              ))}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1400,11 +1651,15 @@ function SummaryScreen({
   addExpense,
   updateExpense,
   removeExpense,
+  dueRegister,
+  onCollectFromRegister,
+  onRemoveFromRegister,
   onBack,
   onSave,
   onPrint,
   editingSavedDate,
 }) {
+  const pendingReg = dueRegister.filter((e) => !e.cleared);
   return (
     <main className="ldg-main">
       <section className="ldg-ledgerstrip">
@@ -1426,6 +1681,15 @@ function SummaryScreen({
         </div>
       )}
 
+      {totals.markedDueAmount > 0 && (
+        <div className="ldg-banner ldg-banner--due">
+          <AlertTriangle size={15} />
+          {inr(totals.markedDueAmount)} from {totals.markedDueCount} patient
+          {totals.markedDueCount > 1 ? "s" : ""} is marked DUE (sheet says paid, money not
+          received) — excluded from all totals. Fix the payment status in Flabs.
+        </div>
+      )}
+
       <section className="ldg-card">
         <div className="ldg-card-head">
           <h3>Old due payments collected today</h3>
@@ -1433,6 +1697,34 @@ function SummaryScreen({
             <Plus size={14} /> Add
           </button>
         </div>
+
+        {pendingReg.length > 0 && (
+          <div className="ldg-reg-panel">
+            <div className="ldg-reg-panel-head">
+              Due register — {pendingReg.length} pending. "Collect" pulls one into today's list
+              (amount stays editable for discounts).
+            </div>
+            {pendingReg.map((e) => (
+              <div className="ldg-reg-row" key={e.id}>
+                <span className="ldg-reg-patient">{e.patient}</span>
+                <span className="ldg-muted">
+                  {e.doctor ? `${e.doctor} · ` : ""}due from {isoToDisplay(e.fromDateIso)}
+                </span>
+                <span className="mono ldg-reg-amt">{inr(e.amount)}</span>
+                <button className="ldg-ghostbtn" onClick={() => onCollectFromRegister(e)}>
+                  Collect
+                </button>
+                <button
+                  className="ldg-icontrash"
+                  title="Remove from register (won't be tracked anymore)"
+                  onClick={() => onRemoveFromRegister(e.id)}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         {dueCollections.length === 0 ? (
           <p className="ldg-empty">
             No old dues collected yet. Add one if a patient cleared a past balance today — these can
@@ -1591,7 +1883,18 @@ function SummaryScreen({
               className={`ldg-receiver-card ${r.name === "Unassigned" ? "is-unassigned" : ""}`}
               key={r.name}
             >
-              <div className="ldg-receiver-name">{r.name}</div>
+              <div
+                className="ldg-receiver-name"
+                style={r.name !== "Unassigned" ? { color: staffColor(r.name) } : undefined}
+              >
+                <span
+                  className="ldg-color-dot"
+                  style={
+                    r.name !== "Unassigned" ? { background: staffColor(r.name) } : undefined
+                  }
+                />
+                {r.name}
+              </div>
               <dl>
                 <div>
                   <dt>
@@ -1625,7 +1928,7 @@ function SummaryScreen({
 
           {totals.onlineCollectedTotal > 0 && (
             <div className="ldg-receiver-card is-online" key="__online">
-              <div className="ldg-receiver-name">
+              <div className="ldg-receiver-name" style={{ color: ONLINE_COLOR }}>
                 <Smartphone size={13} /> Online
               </div>
               <dl>
@@ -1748,6 +2051,12 @@ function NetAccounting({ totals }) {
           </tr>
         </tbody>
       </table>
+      {totals.markedDueAmount > 0 && (
+        <p className="ldg-marked-due-note">
+          {inr(totals.markedDueAmount)} marked DUE (shown paid in the sheet but not received) is
+          excluded from every figure above.
+        </p>
+      )}
     </section>
   );
 }
@@ -1935,18 +2244,25 @@ function PrintReport({ billDateIso, rows, assignments, dueCollections, expenses,
         <tbody>
           {rows.map((r, i) => {
             const a = assignments[r.id] || {};
+            const split = Number(a.splitOnline) || 0;
             const rec =
               r.paid <= 0
                 ? r.due > 0
                   ? "Fully due"
                   : "No payment (discounted)"
+                : a.receiver === DUE
+                ? "Marked DUE — not received"
                 : a.receiver === ONLINE
                 ? `Online${
                     a.visitPerson && Number(a.visitAmount) > 0
                       ? ` (+ visit ${a.visitPerson} ${inr(a.visitAmount)})`
                       : ""
                   }`
-                : receiverLabel(a.receiver);
+                : `${receiverLabel(a.receiver)}${
+                    a.receiver && a.receiver !== ONLINE && split > 0
+                      ? ` (${inr(split)} online)`
+                      : ""
+                  }`;
             return (
               <tr key={r.id}>
                 <td>{i + 1}</td>
@@ -2206,6 +2522,23 @@ function Style() {
         display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 10px; font-size: 12.5px; font-weight: 600;
       }
       .ldg-banner--warn { background: #FBF0DC; color: #7A521B; border: 1px solid #EBD6A6; }
+      .ldg-banner--due { background: #FAE4E4; color: #8A2222; border: 1px solid #EBB8B8; }
+      .ldg-due-pill { display: inline-block; background: #C03434; color: #fff; font-weight: 700; font-size: 12px; padding: 3px 10px; border-radius: 999px; letter-spacing: 0.03em; }
+      .ldg-due-flag { font-size: 11px; color: #C03434; font-weight: 600; background: #FAE4E4; border: 1px solid #EBB8B8; border-radius: 6px; padding: 2px 7px; }
+      .ldg-split-input { max-width: 104px; }
+      .ldg-regbtn { font-size: 11px; color: #8A2222; background: #FAF3F3; border: 1px dashed #D9A0A0; border-radius: 6px; padding: 2px 8px; cursor: pointer; }
+      .ldg-regbtn:hover { background: #FAE4E4; }
+      .ldg-reg-tag { font-size: 11px; color: #7A521B; background: #FBF0DC; border: 1px solid #EBD6A6; border-radius: 6px; padding: 2px 7px; }
+      .ldg-reg-panel { margin: 0 0 14px; border: 1px solid #EBB8B8; background: #FBF5F5; border-radius: 10px; padding: 10px 12px; }
+      .ldg-reg-panel-head { font-size: 12px; color: #8A2222; font-weight: 600; margin-bottom: 8px; }
+      .ldg-reg-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; border-top: 1px dashed #E4CACA; }
+      .ldg-reg-row:first-of-type { border-top: none; }
+      .ldg-reg-patient { font-weight: 600; }
+      .ldg-reg-amt { margin-left: auto; }
+      .ldg-color-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; flex: none; }
+      .ldg-marked-due-note { margin: 10px 2px 0; font-size: 12px; color: #8A2222; }
+      .ldg-table select.is-due { font-weight: 700; }
+      .ldg-table select.is-staff { font-weight: 600; }
 
       .ldg-tablecard { padding-bottom: 8px; }
       .ldg-table-wrap { overflow-x: auto; }

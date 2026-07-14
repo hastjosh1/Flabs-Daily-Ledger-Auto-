@@ -7,6 +7,8 @@ flabs-fetch/config.json
 # Real patient/billing data — never commit
 *.xlsx
 today-sheet.js
+backups/
+daily-ledger-backup-*.json
 
 # Build scratch
 build/bundle.js

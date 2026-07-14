@@ -8,7 +8,9 @@
  * and leave it running; it stays alive until the console window is closed.
  */
 const http = require("http");
-const { fetchToday } = require("./fetch-lib");
+const fs = require("fs");
+const path = require("path");
+const { fetchToday, LEDGER_DIR } = require("./fetch-lib");
 
 const PORT = 8787;
 
@@ -38,7 +40,8 @@ const server = http.createServer((req, res) => {
   // file:// pages send Origin: null — allow any origin since there are no
   // credentials involved and the server only accepts local connections anyway.
   res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
 
   if (req.method === "OPTIONS") {
     res.writeHead(204);
@@ -46,6 +49,33 @@ const server = http.createServer((req, res) => {
   }
   if (req.url === "/fetch-today" && req.method === "GET") {
     return handleFetch(res);
+  }
+  // POST /backup — the ledger's weekly auto-backup sends its full backup JSON
+  // here; written into LEDGER_DIR/backups/ (created if missing).
+  if (req.url === "/backup" && req.method === "POST") {
+    let body = "";
+    let size = 0;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > 50e6) req.destroy(); // sanity cap
+      else body += c;
+    });
+    req.on("end", () => {
+      try {
+        JSON.parse(body); // validate it's real JSON before writing
+        const dir = path.join(LEDGER_DIR, "backups");
+        fs.mkdirSync(dir, { recursive: true });
+        const file = `daily-ledger-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        fs.writeFileSync(path.join(dir, file), body);
+        console.log(`Backup written: backups/${file} (${(body.length / 1024).toFixed(0)} KB)`);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, file }));
+      } catch (e) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: String((e && e.message) || e) }));
+      }
+    });
+    return;
   }
   if (req.url === "/ping") {
     res.writeHead(200, { "Content-Type": "text/plain" });

@@ -46,19 +46,50 @@ manual step (see "Rebuilding the standalone HTML" below). Never hand-edit
   `manual: true` rows were added by hand via "Add patient" (Alt+P) instead of imported —
   their numeric fields may be empty strings while being typed, so **always** coerce with
   `Number(x) || 0` when computing totals, never assume `r.paid` etc. are already numbers.
-- `assignments: { [rowId]: { receiver, visitPerson, visitAmount } }`
-  - `receiver` is either a staff name, `""` (unassigned), or the sentinel `ONLINE`
-    (`"__ONLINE__"`, exported as a const — never hardcode the string).
+- `assignments: { [rowId]: { receiver, visitPerson, visitAmount, splitOnline } }`
+  - `receiver` is either a staff name, `""` (unassigned), or a sentinel: `ONLINE`
+    (`"__ONLINE__"`) or `DUE` (`"__DUE__"`) — both exported as consts, never hardcode.
   - `visitPerson`/`visitAmount` only apply when `receiver === ONLINE`: they record that a
     staff member's home-visit fee was bundled into that online payment.
+  - `splitOnline` (added 2026-07-14): only for a **staff** receiver — the ₹ portion of a
+    split payment that actually came online/UPI while the rest was cash. That amount is
+    moved to the online total; `paid − splitOnline` stays as the staff member's cash.
+  - `receiver === DUE` (added 2026-07-14): the sheet shows the row as paid but the money
+    was never received. The paid amount is **excluded from every collected/cash total**
+    and added to `dueOutstanding` instead; shown red as a reminder to fix status in Flabs.
 - `dueCollections: DueEntry[]` — manual entries for old dues paid off today. Same shape
-  idea as an assignment (`receiver`, `visitPerson`, `visitAmount`) plus `amount`, `note`.
+  idea as an assignment (`receiver`, `visitPerson`, `visitAmount`) plus `amount`, `note`,
+  and optional `regId` (set when the entry was pulled from the due register).
+- `dueRegister: RegEntry[]` (added 2026-07-14) — **persistent across days** at
+  `ledger:due-register`: `{ id, patient, doctor, amount, fromDateIso, addedAt, cleared,
+  clearedAt?, clearedOn? }`. A running list of who owes money. "+ due register" on a due
+  row adds an entry; in Reconcile, a pending-register panel offers "Collect" which pulls
+  the entry into `dueCollections` (amount stays editable — discounts happen after) and
+  marks it `cleared`. Removing that due-collection row un-clears it (via `regId`).
 - `expenses: ExpenseEntry[]` — `{ id, amount, receiver, note }`, deducted from that
   receiver's cash.
 - `billDateIso` — the day this record is for (`YYYY-MM-DD`), guessed from the sheet's
   first row date, editable via a date input.
 - `savedIndex` — lightweight list of saved days (for the History screen), persisted at
   `ledger:saved-index`. Full records live separately at `ledger:record:{dateIso}`.
+
+## Receiver colours (added 2026-07-14)
+
+Each phlebotomist/staff member gets a stable colour hashed from their name
+(`staffColor()` → `STAFF_PALETTE`, 12 colours). **Green and red are deliberately kept
+out of the palette**: green (`ONLINE_COLOR`) is reserved for Online, red (`DUE_COLOR`)
+for Due. `receiverColor()` maps any receiver value to its colour; applied as inline style
+on the receiver `<select>` and as a dot + name colour on the per-receiver summary cards.
+
+## Weekly auto-backup (added 2026-07-14)
+
+On open (standalone HTML only), if 7+ days since the last one (`ledger:last-auto-backup`),
+the app POSTs its full backup JSON (now **version 3** — includes `dueRegister`) to the
+local helper server's `POST /backup`, which writes it to `backups/` inside the ledger
+folder. Deliberately delayed ~4s after load so it doesn't stomp the "Loaded N patients"
+toast. If the helper isn't running it warns and retries next open; the manual Export in
+History always works regardless. `importBackup` handles both v2 and v3 (merges
+`dueRegister` by id).
 
 ## Business logic — the parts that are easy to get wrong
 
@@ -87,6 +118,16 @@ This same logic applies identically to `dueCollections` entries when
 Do not "simplify" this by folding visit amount into the online payment amount the user
 types — they are deliberately two separate fields because the visit charge is not part
 of the lab's billed amount for that patient.
+
+### Marked-DUE and split-online (added 2026-07-14) — also easy to get wrong
+
+In the `rows.forEach` of `totals`: a row with `receiver === DUE` is handled FIRST and
+`return`s early — its `paid` never touches `paidFromBills` or any cash bucket; it's added
+to `dueOutstanding` and counted in `markedDueCount/markedDueAmount`. A staff-receiver row
+may carry `splitOnline`: that clamped amount is added to `onlineFromBills` (and
+`splitOnlineTotal`), and only `paid − splitOnline` goes to the staff member's
+`cashFromBills`. Do not let a DUE row leak into any collected/online total, and do not
+double-count the split portion as both cash and online.
 
 ### Net accounting block (`NetAccounting` component) — KD's day-book format
 

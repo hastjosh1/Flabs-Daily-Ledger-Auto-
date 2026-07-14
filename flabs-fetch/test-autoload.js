@@ -57,40 +57,35 @@ function parseSheetJs(file) {
   check("auto-load: loaded toast", new RegExp(`Loaded ${N} patients from`).test(body));
   check("no page errors", errors.length === 0, errors.join(" | "));
 
-  // ---- Test 2: Alt+L merge keeps assignments ----
-  // Add a staff member first so a receiver can be assigned.
+  // ---- Test 2: merge keeps assignments ----
+  // Deterministic: re-import the IDENTICAL cached sheet via the file input
+  // (not Alt+L live fetch, which would return today's real, different data).
+  // Same rows => first row matches by key => keeps its id => Suresh survives.
   await page.fill('input[placeholder="Add team member name"]', "Suresh");
   await page.keyboard.press("Enter");
   await page.waitForTimeout(300);
   const firstSelect = page.locator(".ldg-table select").first();
   await firstSelect.selectOption({ label: "Suresh" });
-  await page.keyboard.press("Alt+l");
-  // Alt+L does a REAL live fetch if server.js is running (~15s), or falls
-  // back to the cached sheet instantly — wait for the merge toast either way.
+
+  const tmpXlsx = path.join(require("os").tmpdir(), "ledger-merge-test.xlsx");
+  fs.writeFileSync(tmpXlsx, Buffer.from(cached.payload.b64, "base64"));
+  await page.setInputFiles('input[type="file"][accept*="xlsx"]', tmpXlsx);
   await page
     .waitForFunction(
       () => document.querySelector("#root")?.textContent?.includes("existing assignments kept"),
-      { timeout: 60000 }
+      { timeout: 15000 }
     )
     .catch(() => {});
   body = await page.textContent("#root");
   check("merge: toast says assignments kept", body.includes("existing assignments kept"));
-  // Row order can change after a live merge (new patients first), so don't
-  // assume Suresh is still the first select — count selects with his value.
   const sureshCount = await page.$$eval(".ldg-table select", (els) =>
     els.filter((el) => el.value === "Suresh").length
   );
   check("merge: exactly one row still assigned to Suresh", sureshCount === 1, `count=${sureshCount}`);
   check("merge: patients pill present", /\d+ patients/.test(body));
 
-  // ---- Test 2b: totals on the Reconcile screen match the merged sheet ----
-  // After a live fetch, the ledger-folder today-sheet.js is the merged data's
-  // source of truth; if no live fetch happened it still matches the cached one.
-  const current = fs.existsSync(path.join(LEDGER_DIR, "today-sheet.js"))
-    ? parseSheetJs(path.join(LEDGER_DIR, "today-sheet.js"))
-    : cached;
-  const merged = current.payload.date === cached.payload.date ? current : cached;
-  const expectedPaid = merged.rows.reduce((s, r) => s + r.paid, 0);
+  // ---- Test 2b: totals on the Reconcile screen match the (unchanged) sheet ----
+  const expectedPaid = cached.rows.reduce((s, r) => s + r.paid, 0);
   const expectedPaidStr = expectedPaid.toLocaleString("en-IN");
   await page.keyboard.press("Alt+Enter");
   await page.waitForTimeout(500);
