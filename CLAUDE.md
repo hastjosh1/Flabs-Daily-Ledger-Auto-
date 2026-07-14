@@ -62,10 +62,17 @@ manual step (see "Rebuilding the standalone HTML" below). Never hand-edit
   and optional `regId` (set when the entry was pulled from the due register).
 - `dueRegister: RegEntry[]` (added 2026-07-14) — **persistent across days** at
   `ledger:due-register`: `{ id, patient, doctor, amount, fromDateIso, addedAt, cleared,
-  clearedAt?, clearedOn? }`. A running list of who owes money. "+ due register" on a due
-  row adds an entry; in Reconcile, a pending-register panel offers "Collect" which pulls
-  the entry into `dueCollections` (amount stays editable — discounts happen after) and
-  marks it `cleared`. Removing that due-collection row un-clears it (via `regId`).
+  clearedAt?, clearedOn?, auto? }`. A running list of who owes money. Populated three
+  ways: (1) **automatically on save** — every row still owing (due > 0 or marked DUE)
+  becomes an `auto: true` entry for that date; re-saving the same day rebuilds its
+  uncleared auto entries (amounts stay current, cleared/manual entries untouched);
+  (2) "+ due register" button on a due row; (3) manual add on the **Dues tab**.
+  Collecting: the Dues tab (Alt+4, has search + Collect per row) or the **search box**
+  in Reconcile's due-collections card (type name → Enter/click) pulls the entry into
+  `dueCollections` (amount stays editable — discounts happen after) and marks it
+  `cleared`. Removing that due-collection row un-clears it (via `regId`). Collect is
+  blocked with a toast when no day is open (`billDateIso` empty). The Dues nav tab
+  shows a red badge with the pending count.
 - `expenses: ExpenseEntry[]` — `{ id, amount, receiver, note }`, deducted from that
   receiver's cash.
 - `billDateIso` — the day this record is for (`YYYY-MM-DD`), guessed from the sheet's
@@ -73,13 +80,27 @@ manual step (see "Rebuilding the standalone HTML" below). Never hand-edit
 - `savedIndex` — lightweight list of saved days (for the History screen), persisted at
   `ledger:saved-index`. Full records live separately at `ledger:record:{dateIso}`.
 
-## Receiver colours (added 2026-07-14)
+## Receiver colours & themes (added 2026-07-14)
 
 Each phlebotomist/staff member gets a stable colour hashed from their name
-(`staffColor()` → `STAFF_PALETTE`, 12 colours). **Green and red are deliberately kept
-out of the palette**: green (`ONLINE_COLOR`) is reserved for Online, red (`DUE_COLOR`)
-for Due. `receiverColor()` maps any receiver value to its colour; applied as inline style
-on the receiver `<select>` and as a dot + name colour on the per-receiver summary cards.
+(`staffColor()` → `STAFF_PALETTE`, 12 vivid colours chosen to read on both light and
+dark surfaces). **Green and red are deliberately kept out of the palette**: green
+(`ONLINE_COLOR #16A34A`) is reserved for Online, red (`DUE_COLOR #DC2626`) for Due.
+`receiverColor()` maps any receiver value to its colour; applied as inline style on the
+receiver `<select>` and as a dot + name colour on the per-receiver summary cards.
+
+**Dark theme**: `theme` state persisted at `ledger:theme`; toggle via the moon/sun
+button in the TopBar or `Alt+T`. Implementation: `.ldg-root.is-dark` overrides the CSS
+variables plus targeted rules for hardcoded light backgrounds (pills, banners, visit
+fields, netacc highlight rows, inputs). A `useEffect` also syncs `document.body` AND
+`document.documentElement` backgrounds — the shell styles `<html>` too, and html paints
+the page canvas, so skipping it leaves a light strip above the app in dark mode. Print
+report is unaffected (print CSS forces white).
+
+**Mac compatibility**: shortcut matching uses **`e.code`** (physical keys), not `e.key` —
+on Mac, Option+letter produces a different character (Option+P → "π") so `e.key` checks
+break there. Footer hints show ⌥/⌘ via `IS_MAC`/`ALT_LABEL`/`CTRL_LABEL`. Keep any new
+shortcuts on `e.code`.
 
 ## Weekly auto-backup (added 2026-07-14)
 
@@ -193,6 +214,7 @@ KD explicitly asked for minimal-mouse operation. Current shortcuts (global `keyd
 listener in `App`, see the `keyCtx` ref + `useEffect`):
 
 - `Alt+1` / `Alt+2` / `Alt+3` — Import / Reconcile / History screens
+- `Alt+4` — Dues screen (pending due register); `Alt+T` — toggle dark theme
 - `Alt+Enter` — go to Reconcile (only from Import, only if rows loaded)
 - `Alt+P` — add a manual patient row (focuses the name field)
 - `Alt+L` — load/merge the fetched Flabs sheet (see "Flabs auto-fetch" below)

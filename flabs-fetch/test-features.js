@@ -121,7 +121,7 @@ function parseSheetJs(file) {
   // ---- Online select is green ----
   await selects.nth(2).selectOption({ label: "Online" });
   const styleOnline = await selects.nth(2).getAttribute("style");
-  check("online select styled green", !!styleOnline && /30, 123, 60|1E7B3C/i.test(styleOnline), styleOnline || "none");
+  check("online select styled green", !!styleOnline && /22, 163, 74|16A34A/i.test(styleOnline), styleOnline || "none");
 
   // ---- split payment: first select (Suresh) gets an online part ----
   const splitAmt = Math.min(100, firstPaid.paid);
@@ -170,15 +170,25 @@ function parseSheetJs(file) {
     check("row shows 'in due register' tag", (await page.locator(".ldg-reg-tag").count()) > 0);
     await page.keyboard.press("Alt+Enter");
     await page.waitForTimeout(400);
-    check("pending register panel visible", (await page.locator(".ldg-reg-panel").count()) === 1);
-    const amtText = await page.locator(".ldg-reg-amt").first().textContent();
-    await page.locator(".ldg-reg-panel button", { hasText: "Collect" }).first().click();
+    // Reconcile now offers a SEARCH box over the register (no auto-listed panel)
+    check("due search box visible", (await page.locator(".ldg-duesearch").count()) === 1);
+    // The clicked "+ due register" was the FIRST such button in row order —
+    // either a due>0 row or the row we marked DUE (paidRows[1]).
+    const regRow = rows.find((r) => r.due > 0 || r.patient === paidRows[1].patient);
+    const searchWord = regRow.patient.split(/\s+/)[0];
+    await page.fill(".ldg-duesearch input", searchWord);
+    await page.waitForTimeout(300);
+    check("search shows a match", (await page.locator(".ldg-duesearch-item").count()) > 0);
+    await page.keyboard.press("Enter");
     await page.waitForTimeout(300);
     body = await page.textContent("#root");
     check("collect adds a due-collection row (note prefilled)", body.includes("due from"));
-    check("register panel entry cleared", (await page.locator(".ldg-reg-panel").count()) === 0);
+    check(
+      "search box gone once no pending dues remain",
+      (await page.locator(".ldg-duesearch").count()) === 0
+    );
     const dueAmtInput = await page.locator("[data-due-note]").count();
-    check("due row editable", dueAmtInput > 0, `amount was ${amtText}`);
+    check("due row editable", dueAmtInput > 0);
   }
 
   // ---- weekly auto-backup written via server ----

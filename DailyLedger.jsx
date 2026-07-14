@@ -25,6 +25,9 @@ import {
   Printer,
   Download,
   FileUp,
+  Moon,
+  Sun,
+  Search,
 } from "lucide-react";
 
 /* ---------------------------------------------------------------------- */
@@ -45,11 +48,11 @@ const receiverLabel = (r) =>
 // Green and red are deliberately NOT in the palette: green is reserved for
 // Online, red for Due.
 const STAFF_PALETTE = [
-  "#7C5CBF", "#C2703D", "#3D8BC2", "#B8447E", "#8A7B1F", "#0F8080",
-  "#A0522D", "#4668C5", "#8E44AD", "#C97B1D", "#2E86AB", "#6D6D9C",
+  "#8B5CF6", "#F97316", "#0EA5E9", "#EC4899", "#A16207", "#14B8A6",
+  "#D946EF", "#4F6BED", "#9333EA", "#EA9A0C", "#0891B2", "#7C6FE8",
 ];
-const ONLINE_COLOR = "#1E7B3C"; // green
-const DUE_COLOR = "#C03434"; // red
+const ONLINE_COLOR = "#16A34A"; // vivid green
+const DUE_COLOR = "#DC2626"; // vivid red
 function staffColor(name) {
   const s = String(name || "").trim().toLowerCase();
   let h = 0;
@@ -62,7 +65,14 @@ function receiverColor(r) {
   if (r && r.trim() && r !== "Unassigned") return staffColor(r);
   return null;
 }
-const tint = (hex) => hex + "1C"; // ~11% alpha background wash
+const tint = (hex) => hex + "2E"; // ~18% alpha background wash (visible on white)
+
+// Mac: Option+letter types a different character, so shortcuts match physical
+// keys (e.code) instead of e.key; hints show ⌥/⌘ there.
+const IS_MAC =
+  typeof navigator !== "undefined" && /Mac|iP(hone|ad|od)/.test(navigator.platform || "");
+const ALT_LABEL = IS_MAC ? "⌥" : "Alt";
+const CTRL_LABEL = IS_MAC ? "⌘" : "Ctrl";
 
 const inr = (n) =>
   "\u20B9" +
@@ -170,6 +180,7 @@ const K_INDEX = "ledger:saved-index";
 const K_RECORD = (iso) => `ledger:record:${iso}`;
 const K_DUEREG = "ledger:due-register"; // persistent across days
 const K_LASTBAK = "ledger:last-auto-backup";
+const K_THEME = "ledger:theme"; // "light" | "dark"
 
 async function storageGet(key, fallback) {
   try {
@@ -216,6 +227,7 @@ export default function App() {
 
   const [savedIndex, setSavedIndex] = useState([]);
   const [dueRegister, setDueRegister] = useState([]); // pending dues across days
+  const [theme, setTheme] = useState("light");
   const [editingSavedDate, setEditingSavedDate] = useState(null);
   const [toast, setToast] = useState(null);
   const [fileName, setFileName] = useState("");
@@ -227,9 +239,11 @@ export default function App() {
       const staff = await storageGet(K_STAFF, []);
       const index = await storageGet(K_INDEX, []);
       const reg = await storageGet(K_DUEREG, []);
+      const savedTheme = await storageGet(K_THEME, "light");
       setStaffList(staff);
       setSavedIndex(index);
       setDueRegister(reg);
+      setTheme(savedTheme === "dark" ? "dark" : "light");
       setReady(true);
     })();
   }, []);
@@ -245,6 +259,24 @@ export default function App() {
     flabsAutoLoaded.current = true;
     handleFile(flabsSheetAsFile(flabsSheet));
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- theme ----
+  // The page body outside #root is styled by the HTML shell (cream) — keep it
+  // in sync with the app theme so dark mode has no light frame around it.
+  useEffect(() => {
+    try {
+      const bg = theme === "dark" ? "#141716" : "#EDE8DC";
+      document.body.style.background = bg;
+      // the shell styles <html> too — it paints the page canvas, so a light
+      // strip shows above the app in dark mode unless it's synced as well
+      document.documentElement.style.background = bg;
+    } catch (e) {}
+  }, [theme]);
+  function toggleTheme() {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    storageSet(K_THEME, next);
+  }
 
   // ---- weekly auto-backup (standalone HTML only) ----
   // If 7+ days since the last auto-backup, POST the full backup JSON to the
@@ -330,6 +362,8 @@ export default function App() {
     goImport: () => setStep("import"),
     goSummary: () => rows.length > 0 && setStep("summary"),
     goHistory: () => setStep("history"),
+    goDues: () => setStep("dues"),
+    toggleTheme,
     save: () => rows.length > 0 && handleSave(),
     addDue: () => step === "summary" && addDueCollection(),
     addExp: () => step === "summary" && addExpense(),
@@ -340,19 +374,23 @@ export default function App() {
     const onKey = (e) => {
       const c = keyCtx.current;
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && !e.altKey && e.key.toLowerCase() === "s") {
+      // match physical keys (e.code) — on Mac, Option+letter changes e.key
+      // (Option+P → "π") but e.code stays "KeyP", so shortcuts work there too.
+      if (mod && !e.altKey && e.code === "KeyS") {
         e.preventDefault();
         c.save();
         return;
       }
       if (e.altKey && !mod) {
-        if (e.key === "1") { e.preventDefault(); c.goImport(); }
-        else if (e.key === "2") { e.preventDefault(); c.goSummary(); }
-        else if (e.key === "3") { e.preventDefault(); c.goHistory(); }
-        else if (e.key.toLowerCase() === "d") { e.preventDefault(); c.addDue(); }
-        else if (e.key.toLowerCase() === "x") { e.preventDefault(); c.addExp(); }
-        else if (e.key.toLowerCase() === "p") { e.preventDefault(); c.addPatient(); }
-        else if (e.key.toLowerCase() === "l") { e.preventDefault(); c.loadFlabs(); }
+        if (e.code === "Digit1") { e.preventDefault(); c.goImport(); }
+        else if (e.code === "Digit2") { e.preventDefault(); c.goSummary(); }
+        else if (e.code === "Digit3") { e.preventDefault(); c.goHistory(); }
+        else if (e.code === "Digit4") { e.preventDefault(); c.goDues(); }
+        else if (e.code === "KeyT") { e.preventDefault(); c.toggleTheme(); }
+        else if (e.code === "KeyD") { e.preventDefault(); c.addDue(); }
+        else if (e.code === "KeyX") { e.preventDefault(); c.addExp(); }
+        else if (e.code === "KeyP") { e.preventDefault(); c.addPatient(); }
+        else if (e.code === "KeyL") { e.preventDefault(); c.loadFlabs(); }
         else if (e.key === "Enter") {
           e.preventDefault();
           if (c.step === "import" && c.hasData) c.goSummary();
@@ -653,6 +691,10 @@ export default function App() {
   // Pull a pending register entry into today's due collections. The amount
   // stays editable there — sometimes a discount is agreed afterwards.
   function collectFromRegister(entry) {
+    if (!billDateIso) {
+      showToast("Load today's sheet first — collections are recorded in the open day.", "warn");
+      return;
+    }
     setDueCollections((prev) => [
       ...prev,
       {
@@ -672,6 +714,7 @@ export default function App() {
           : e
       )
     );
+    setStep("summary");
     showToast(`Collecting ${entry.patient}'s due — pick who received it (amount editable).`, "ok");
   }
 
@@ -859,7 +902,47 @@ export default function App() {
     setSavedIndex(nextIndex);
     await storageSet(K_INDEX, nextIndex);
     setEditingSavedDate(billDateIso);
-    showToast(`Saved the accounting for ${isoToDisplay(billDateIso)}.`, "ok");
+
+    // ---- sync this day's dues into the due register (auto entries) ----
+    // Every row still owing money (due > 0, or marked DUE) becomes a pending
+    // register entry for this date. Re-saving the same day re-syncs: uncleared
+    // auto entries for this date are rebuilt, so amounts stay current and rows
+    // whose due got cleared in Flabs drop out. Manual entries and already-
+    // collected (cleared) entries are never touched.
+    const dayDues = [];
+    rows.forEach((r) => {
+      const a = assignments[r.id] || {};
+      const rPaid = Number(r.paid) || 0;
+      const rDue = Number(r.due) || 0;
+      const amt = rDue + (a.receiver === DUE ? rPaid : 0);
+      const name = String(r.patient || "").trim();
+      if (amt > 0 && name) dayDues.push({ patient: name, doctor: r.doctor || "", amount: amt });
+    });
+    const keep = dueRegister.filter((e) => !(e.auto && e.fromDateIso === billDateIso && !e.cleared));
+    let added = 0;
+    dayDues.forEach((d) => {
+      const exists = keep.some(
+        (e) => e.fromDateIso === billDateIso && e.patient.toLowerCase() === d.patient.toLowerCase()
+      );
+      if (exists) return; // manual entry or already collected — leave it alone
+      keep.push({
+        id: uid("reg"),
+        addedAt: new Date().toISOString(),
+        cleared: false,
+        auto: true,
+        fromDateIso: billDateIso,
+        ...d,
+      });
+      added += 1;
+    });
+    await persistDueRegister(keep);
+
+    showToast(
+      `Saved the accounting for ${isoToDisplay(billDateIso)}.${
+        added > 0 ? ` ${added} due patient${added > 1 ? "s" : ""} added to the due list.` : ""
+      }`,
+      "ok"
+    );
   }
 
   async function openSavedRecord(dateIso) {
@@ -1005,7 +1088,7 @@ export default function App() {
   }
 
   return (
-    <div className="ldg-root">
+    <div className={`ldg-root ${theme === "dark" ? "is-dark" : ""}`}>
       <Style />
       <div className="ldg-screens">
         <TopBar
@@ -1015,6 +1098,9 @@ export default function App() {
           hasData={rows.length > 0}
           editingSavedDate={editingSavedDate}
           onReset={resetDay}
+          pendingDues={dueRegister.filter((e) => !e.cleared).length}
+          theme={theme}
+          onToggleTheme={toggleTheme}
         />
 
         {step === "import" && (
@@ -1067,6 +1153,16 @@ export default function App() {
           />
         )}
 
+        {step === "dues" && (
+          <DuesScreen
+            dueRegister={dueRegister}
+            onCollect={collectFromRegister}
+            onRemove={removeFromDueRegister}
+            onAddManual={addToDueRegister}
+            billDateIso={billDateIso}
+          />
+        )}
+
         {step === "history" && (
           <HistoryScreen
             savedIndex={savedIndex}
@@ -1089,15 +1185,16 @@ export default function App() {
         <footer className="ldg-keys">
           <span><kbd>Tab</kbd>/<kbd>Shift+Tab</kbd> move</span>
           <span>type a letter in dropdowns to pick a name</span>
-          <span><kbd>Alt+1/2/3</kbd> screens</span>
-          <span><kbd>Alt+Enter</kbd> reconcile</span>
-          <span><kbd>Alt+P</kbd> add patient</span>
-          <span><kbd>Alt+L</kbd> refresh &amp; merge from Flabs</span>
-          <span><kbd>Alt+D</kbd> add due</span>
-          <span><kbd>Alt+X</kbd> add expense</span>
+          <span><kbd>{ALT_LABEL}+1/2/3/4</kbd> screens</span>
+          <span><kbd>{ALT_LABEL}+Enter</kbd> reconcile</span>
+          <span><kbd>{ALT_LABEL}+P</kbd> add patient</span>
+          <span><kbd>{ALT_LABEL}+L</kbd> refresh &amp; merge from Flabs</span>
+          <span><kbd>{ALT_LABEL}+D</kbd> add due</span>
+          <span><kbd>{ALT_LABEL}+X</kbd> add expense</span>
+          <span><kbd>{ALT_LABEL}+T</kbd> theme</span>
           <span><kbd>Enter</kbd> in amount → next row</span>
-          <span><kbd>Ctrl+S</kbd> save</span>
-          <span><kbd>Ctrl+P</kbd> PDF</span>
+          <span><kbd>{CTRL_LABEL}+S</kbd> save</span>
+          <span><kbd>{CTRL_LABEL}+P</kbd> PDF</span>
         </footer>
       </div>
 
@@ -1119,7 +1216,17 @@ export default function App() {
 /*  Top bar                                                                */
 /* ---------------------------------------------------------------------- */
 
-function TopBar({ step, setStep, billDateIso, hasData, editingSavedDate, onReset }) {
+function TopBar({
+  step,
+  setStep,
+  billDateIso,
+  hasData,
+  editingSavedDate,
+  onReset,
+  pendingDues,
+  theme,
+  onToggleTheme,
+}) {
   return (
     <header className="ldg-topbar">
       <div className="ldg-brand">
@@ -1145,6 +1252,13 @@ function TopBar({ step, setStep, billDateIso, hasData, editingSavedDate, onReset
           <Wallet size={15} /> Reconcile
         </button>
         <button
+          className={`ldg-navbtn ${step === "dues" ? "is-active" : ""}`}
+          onClick={() => setStep("dues")}
+        >
+          <Banknote size={15} /> Dues
+          {pendingDues > 0 && <span className="ldg-nav-badge">{pendingDues}</span>}
+        </button>
+        <button
           className={`ldg-navbtn ${step === "history" ? "is-active" : ""}`}
           onClick={() => setStep("history")}
         >
@@ -1159,6 +1273,13 @@ function TopBar({ step, setStep, billDateIso, hasData, editingSavedDate, onReset
             {editingSavedDate === billDateIso && <em>saved</em>}
           </span>
         )}
+        <button
+          className="ldg-ghostbtn ldg-theme-btn"
+          onClick={onToggleTheme}
+          title={`Switch to ${theme === "dark" ? "light" : "dark"} theme (${ALT_LABEL}+T)`}
+        >
+          {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+        </button>
         {hasData && (
           <button className="ldg-ghostbtn" onClick={onReset} title="Clear and start a new day">
             <RotateCcw size={14} /> New day
@@ -1699,31 +1820,7 @@ function SummaryScreen({
         </div>
 
         {pendingReg.length > 0 && (
-          <div className="ldg-reg-panel">
-            <div className="ldg-reg-panel-head">
-              Due register — {pendingReg.length} pending. "Collect" pulls one into today's list
-              (amount stays editable for discounts).
-            </div>
-            {pendingReg.map((e) => (
-              <div className="ldg-reg-row" key={e.id}>
-                <span className="ldg-reg-patient">{e.patient}</span>
-                <span className="ldg-muted">
-                  {e.doctor ? `${e.doctor} · ` : ""}due from {isoToDisplay(e.fromDateIso)}
-                </span>
-                <span className="mono ldg-reg-amt">{inr(e.amount)}</span>
-                <button className="ldg-ghostbtn" onClick={() => onCollectFromRegister(e)}>
-                  Collect
-                </button>
-                <button
-                  className="ldg-icontrash"
-                  title="Remove from register (won't be tracked anymore)"
-                  onClick={() => onRemoveFromRegister(e.id)}
-                >
-                  <Trash2 size={13} />
-                </button>
-              </div>
-            ))}
-          </div>
+          <DueSearch dueRegister={dueRegister} onCollect={onCollectFromRegister} />
         )}
         {dueCollections.length === 0 ? (
           <p className="ldg-empty">
@@ -2058,6 +2155,227 @@ function NetAccounting({ totals }) {
         </p>
       )}
     </section>
+  );
+}
+
+/* ---------------------------------------------------------------------- */
+/*  Due register: search picker + Dues screen                             */
+/* ---------------------------------------------------------------------- */
+
+// Type-ahead over PENDING register entries; picking one collects it into
+// today's due list (Enter picks the first match — keyboard-first).
+function DueSearch({ dueRegister, onCollect, autoFocus = false }) {
+  const [q, setQ] = useState("");
+  const pending = dueRegister.filter((e) => !e.cleared);
+  const needle = q.trim().toLowerCase();
+  const matches = needle
+    ? pending
+        .filter((e) => `${e.patient} ${e.doctor || ""}`.toLowerCase().includes(needle))
+        .slice(0, 8)
+    : [];
+  return (
+    <div className="ldg-duesearch">
+      <div className="ldg-duesearch-box">
+        <Search size={13} />
+        <input
+          data-due-search
+          autoFocus={autoFocus}
+          placeholder={`Search due list to collect (${pending.length} pending)…`}
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && matches.length) {
+              onCollect(matches[0]);
+              setQ("");
+            }
+          }}
+        />
+      </div>
+      {matches.length > 0 && (
+        <div className="ldg-duesearch-results">
+          {matches.map((m) => (
+            <button
+              key={m.id}
+              className="ldg-duesearch-item"
+              onClick={() => {
+                onCollect(m);
+                setQ("");
+              }}
+            >
+              <span className="ldg-reg-patient">{m.patient}</span>
+              <span className="ldg-muted">
+                {m.doctor ? `${m.doctor} · ` : ""}
+                {isoToDisplay(m.fromDateIso)}
+              </span>
+              <span className="mono ldg-reg-amt">{inr(m.amount)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {needle && !matches.length && (
+        <p className="ldg-empty">No pending due matches "{q.trim()}".</p>
+      )}
+    </div>
+  );
+}
+
+function DuesScreen({ dueRegister, onCollect, onRemove, onAddManual, billDateIso }) {
+  const [q, setQ] = useState("");
+  const [manPatient, setManPatient] = useState("");
+  const [manDoctor, setManDoctor] = useState("");
+  const [manAmount, setManAmount] = useState("");
+  const needle = q.trim().toLowerCase();
+  const pending = dueRegister
+    .filter((e) => !e.cleared)
+    .filter((e) => !needle || `${e.patient} ${e.doctor || ""}`.toLowerCase().includes(needle))
+    .sort((a, b) => (a.fromDateIso < b.fromDateIso ? -1 : 1));
+  const clearedRecent = dueRegister
+    .filter((e) => e.cleared)
+    .sort((a, b) => ((a.clearedAt || "") < (b.clearedAt || "") ? 1 : -1))
+    .slice(0, 15);
+  const pendingTotal = pending.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+
+  function addManual() {
+    const name = manPatient.trim();
+    const amt = Number(manAmount) || 0;
+    if (!name || amt <= 0) return;
+    onAddManual({
+      patient: name,
+      doctor: manDoctor.trim(),
+      amount: amt,
+      fromDateIso: billDateIso || localTodayIso(),
+    });
+    setManPatient("");
+    setManDoctor("");
+    setManAmount("");
+  }
+
+  return (
+    <main className="ldg-main">
+      <section className="ldg-card">
+        <div className="ldg-card-head">
+          <h3>
+            <Banknote size={16} /> Pending dues
+          </h3>
+          <span className="ldg-muted">
+            {pending.length} patient{pending.length === 1 ? "" : "s"} · {inr(pendingTotal)} —
+            saving a day adds its due patients here automatically
+          </span>
+        </div>
+        <div className="ldg-duesearch-box ldg-duesearch-box--wide">
+          <Search size={13} />
+          <input
+            placeholder="Search by patient or doctor…"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+        </div>
+        {pending.length === 0 ? (
+          <p className="ldg-empty">
+            {needle ? `No pending due matches "${q.trim()}".` : "No pending dues — all clear!"}
+          </p>
+        ) : (
+          <div className="ldg-table-wrap">
+            <table className="ldg-table">
+              <thead>
+                <tr>
+                  <th>Patient</th>
+                  <th>Doctor</th>
+                  <th>Due from</th>
+                  <th className="num">Amount</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {pending.map((e) => (
+                  <tr key={e.id}>
+                    <td className="ldg-reg-patient">{e.patient}</td>
+                    <td>{e.doctor || "—"}</td>
+                    <td>{isoToDisplay(e.fromDateIso)}</td>
+                    <td className="num mono ldg-due-amt">{inr(e.amount)}</td>
+                    <td>
+                      <div className="ldg-reg-actions">
+                        <button
+                          className="ldg-ghostbtn"
+                          title="Record this due as collected today (amount stays editable)"
+                          onClick={() => onCollect(e)}
+                        >
+                          Collect
+                        </button>
+                        <button
+                          className="ldg-icontrash"
+                          title="Remove from the due list (won't be tracked anymore)"
+                          onClick={() => onRemove(e.id)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <div className="ldg-reg-manual">
+          <span className="ldg-muted">Add a due manually:</span>
+          <input
+            placeholder="Patient name"
+            value={manPatient}
+            onChange={(e) => setManPatient(e.target.value)}
+          />
+          <input
+            placeholder="Doctor (optional)"
+            value={manDoctor}
+            onChange={(e) => setManDoctor(e.target.value)}
+          />
+          <input
+            type="number"
+            className="mono num-input"
+            placeholder="₹"
+            value={manAmount}
+            onChange={(e) => setManAmount(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") addManual();
+            }}
+          />
+          <button className="ldg-ghostbtn" onClick={addManual}>
+            <Plus size={14} /> Add
+          </button>
+        </div>
+      </section>
+
+      {clearedRecent.length > 0 && (
+        <section className="ldg-card">
+          <div className="ldg-card-head">
+            <h3>Recently collected</h3>
+            <span className="ldg-muted">last {clearedRecent.length}</span>
+          </div>
+          <div className="ldg-table-wrap">
+            <table className="ldg-table">
+              <thead>
+                <tr>
+                  <th>Patient</th>
+                  <th>Due from</th>
+                  <th>Collected on</th>
+                  <th className="num">Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                {clearedRecent.map((e) => (
+                  <tr key={e.id} className="is-muted">
+                    <td>{e.patient}</td>
+                    <td>{isoToDisplay(e.fromDateIso)}</td>
+                    <td>{e.clearedOn ? isoToDisplay(e.clearedOn) : "—"}</td>
+                    <td className="num mono">{inr(e.amount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+    </main>
   );
 }
 
@@ -2539,6 +2857,65 @@ function Style() {
       .ldg-marked-due-note { margin: 10px 2px 0; font-size: 12px; color: #8A2222; }
       .ldg-table select.is-due { font-weight: 700; }
       .ldg-table select.is-staff { font-weight: 600; }
+
+      /* ---- dues tab, search picker, nav badge, theme button ---- */
+      .ldg-nav-badge { background: #DC2626; color: #fff; font-size: 10px; font-weight: 700; border-radius: 10px; padding: 0 6px; margin-left: 2px; }
+      .ldg-theme-btn { padding: 7px 9px; }
+      .ldg-duesearch { margin: 0 0 14px; position: relative; }
+      .ldg-duesearch-box { display: flex; align-items: center; gap: 7px; border: 1px solid var(--hairline-strong); border-radius: 9px; padding: 7px 11px; background: var(--surface); color: var(--ink-soft); }
+      .ldg-duesearch-box input { border: none; outline: none; background: transparent; flex: 1; font-size: 13px; font-family: 'Inter', sans-serif; color: var(--ink); }
+      .ldg-duesearch-box--wide { margin-bottom: 12px; }
+      .ldg-duesearch-results { border: 1px solid var(--hairline-strong); border-radius: 9px; margin-top: 5px; background: var(--surface); overflow: hidden; }
+      .ldg-duesearch-item { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 8px 12px; background: transparent; border: none; border-top: 1px solid var(--hairline); cursor: pointer; font-size: 13px; color: var(--ink); }
+      .ldg-duesearch-item:first-child { border-top: none; }
+      .ldg-duesearch-item:hover, .ldg-duesearch-item:focus { background: #F1EDE2; }
+      .ldg-reg-actions { display: flex; gap: 6px; align-items: center; }
+      .ldg-reg-manual { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--hairline-strong); }
+      .ldg-reg-manual input { border: 1px solid var(--hairline-strong); border-radius: 7px; padding: 6px 10px; font-size: 12.5px; }
+      .ldg-reg-manual input[type=number] { width: 90px; }
+
+      /* ================= dark theme ================= */
+      .ldg-root.is-dark {
+        --paper: #171A19;
+        --surface: #212624;
+        --ink: #E9E7DF;
+        --ink-soft: #A2ACA6;
+        --teal: #35B393;
+        --teal-deep: #1E8A6E;
+        --amber: #E0A254;
+        --rust: #E0806B;
+        --blue: #82A8DE;
+        --hairline: #353C39;
+        --hairline-strong: #4A534E;
+      }
+      .is-dark input, .is-dark select, .is-dark textarea {
+        background: #2A302D; color: var(--ink); border-color: var(--hairline-strong);
+      }
+      .is-dark input::placeholder { color: #7A847E; }
+      .is-dark .ldg-primarybtn { background: var(--teal-deep); color: #F2FBF7; }
+      .is-dark .ldg-ghostbtn { color: var(--teal); border-color: var(--hairline-strong); }
+      .is-dark .ldg-navbtn.is-active { background: #2C332F; color: var(--teal); box-shadow: none; }
+      .is-dark .ldg-pill, .is-dark .ldg-date-chip { background: #2C332F; color: #9ED4C2; }
+      .is-dark .ldg-staff-chip { background: #262B29; }
+      .is-dark .ldg-staff-chip button { background: #3A423E; }
+      .is-dark .ldg-dropzone.is-drag { background: #21302B; }
+      .is-dark .ldg-banner--warn { background: #3A3122; color: #E8C88A; border-color: #57492E; }
+      .is-dark .ldg-banner--due { background: #3D2626; color: #F0A8A8; border-color: #5C3838; }
+      .is-dark .ldg-due-flag { background: #3D2626; color: #F0A8A8; border-color: #5C3838; }
+      .is-dark .ldg-regbtn { background: #2E2626; color: #F0A8A8; border-color: #6B4444; }
+      .is-dark .ldg-regbtn:hover { background: #3D2626; }
+      .is-dark .ldg-reg-tag { background: #3A3122; color: #E8C88A; border-color: #57492E; }
+      .is-dark .ldg-reg-panel { background: #2A2424; border-color: #5C3838; }
+      .is-dark .ldg-visit-fields { background: #232B33; border-color: #39485A; }
+      .is-dark .ldg-receiver-card.is-online { background: #232B33; border-color: #39485A; }
+      .is-dark .ldg-duesearch-item:hover, .is-dark .ldg-duesearch-item:focus { background: #2C332F; }
+      .is-dark .ldg-toast { background: #2A302D; color: var(--ink); border-color: var(--hairline-strong); }
+      .is-dark .ldg-marked-due-note { color: #F0A8A8; }
+      .is-dark .ldg-figure-value { color: var(--ink); }
+      .is-dark kbd { background: #2C332F; color: var(--ink-soft); border-color: var(--hairline-strong); }
+      .is-dark .ldg-netacc tr.hl td { background: #3A3626; color: var(--ink); }
+      .is-dark .ldg-netacc tr.hl-strong td { background: #4A4426; color: #F2E8B8; border-top-color: var(--ink-soft); }
+      .is-dark .ldg-table tr.is-manual td { background: #232B26; }
 
       .ldg-tablecard { padding-bottom: 8px; }
       .ldg-table-wrap { overflow-x: auto; }
