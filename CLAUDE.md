@@ -319,6 +319,57 @@ Alt+L live pull; server.js must be running). Both contain machine-specific absol
 paths — adjust before running elsewhere. Note both fetch REAL data if the server is up,
 so patient counts/totals in assertions must never be hardcoded.
 
+## Always-on server + live auto-import + auto-save (added 2026-07-22)
+
+`flabs-fetch/server.js` was upgraded from a tiny on-demand Alt+L wrapper into the
+**always-on "sleeping server"** that the lab PC is meant to run all day. It now:
+
+- **Serves the ledger over HTTP** — `GET /`, `/DailyLedger.html`, `/today-sheet.js` from
+  `LEDGER_DIR`. Binds `0.0.0.0` so `http://<pc-ip>:8787/` works from LAN devices. So the
+  ledger can run at a URL, not just `file://`. **Origin caveat:** served `http://` and
+  `file://` are different localStorage origins — data does not carry between them.
+- **Auto-polls Flabs** every `pollMs` (config, default 180000). Each poll does the same
+  `fetchToday()` (deduped via the `sharedFetch()` in-flight promise, shared with Alt+L),
+  parses the patient-name column out of the xlsx (`patientNamesFromB64`, uses the bundled
+  `xlsx` dep), and diffs it as a multiset vs the last poll (`diffNew`). The **first**
+  successful poll only seeds the baseline (no notification spam for existing patients).
+- **Pushes new patients over SSE** — `GET /events`. When new names appear it broadcasts
+  `event: new-patients` `{ names, count, payload }`. `/latest` returns the last payload;
+  a `: ping` keep-alive every 25s.
+- Guarded so `require("./server")` (tests) exposes the helpers WITHOUT binding the port
+  or launching Chrome — only `node server.js` (`require.main === module`) calls `start()`.
+
+Client side (`DailyLedger.jsx`):
+- `flabsServerBase()` replaced the hardcoded `http://127.0.0.1:8787` — returns
+  `location.origin` when served over http (so LAN + same-origin work), else falls back to
+  localhost:8787 for `file://`. Used by Alt+L fetch, the backup POST, and the SSE sub.
+- A single `EventSource(flabsServerBase()+"/events")` subscription (kept fresh via
+  `liveImportRef` to dodge stale closures, mirroring the existing `keyCtx` pattern)
+  merges each pushed sheet through the normal `handleFile()` path and fires
+  `notifyNewPatients()` — a toast plus a browser `Notification` (permission requested
+  once; toast is the always-on fallback when denied).
+- **Auto-save**: a debounced effect (2.5s) calls `handleSave({ silent: true })` whenever
+  a day is open and rows/assignments/dueCollections/expenses change. `handleSave` gained
+  a `silent` flag that suppresses toasts; `lastSavedAt` state drives the "Auto-saved
+  HH:MM" chip next to the Save button on the Reconcile screen.
+
+Config (`config.json`) gained `port`, `pollMs`, `autoPoll` (all optional; exported from
+`fetch-lib.js`). `analysisUrl` stays `finance/analysis` — that's the export page the
+Playwright fetch drives; don't change it to the bare `/analysis` dashboard.
+
+Run scripts (repo root): `Start Ledger Server.cmd` (Windows, opens browser),
+`Install Autostart (Windows).cmd` / `Uninstall Autostart (Windows).cmd` (hidden
+login-start via `start-ledger-hidden.vbs` + a Startup shortcut), and
+`start-ledger-server.sh` (Mac/Linux). The old `Get Today Sheet.cmd` / `get-today-sheet.sh`
+one-shot launchers still work.
+
+Verification done on Mac without real Flabs: `patientNamesFromB64`/`diffNew` unit-tested
+with generated xlsx; a mock server served the real built HTML and pushed an SSE
+`new-patients` event — confirmed live merge (row appeared) + silent auto-save (record +
+index written to localStorage) + the auto-saved chip. The real `server.js` was booted
+with `autoPoll:false` to confirm it serves `/`, `/events`, `/latest` without touching
+Chrome.
+
 ## Rebuilding the standalone HTML
 
 The `build/` folder in this repo has `entry.jsx` and `wrap.js` already — install deps

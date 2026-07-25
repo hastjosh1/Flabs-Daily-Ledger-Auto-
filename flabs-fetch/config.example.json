@@ -1,4 +1,7 @@
 {
   "ledgerDir": "C:\\Users\\Accurate Lab\\OneDrive\\Desktop\\DIALY LEDGER",
-  "analysisUrl": "https://lab.flabslis.com/finance/analysis"
+  "analysisUrl": "https://lab.flabslis.com/finance/analysis",
+  "port": 8787,
+  "pollMs": 180000,
+  "autoPoll": true
 }

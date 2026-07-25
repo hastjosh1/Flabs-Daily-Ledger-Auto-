@@ -13,3 +13,9 @@ daily-ledger-backup-*.json
 # Build scratch
 build/bundle.js
 build/App.jsx
+
+# Built Android APKs (build artifacts)
+*.apk
+
+# macOS
+.DS_Store

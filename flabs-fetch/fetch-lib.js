@@ -111,4 +111,4 @@ async function run(ctx, exportsTimeoutMs) {
   return { payload, outPath };
 }
 
-module.exports = { fetchToday, todayIso, LEDGER_DIR };
+module.exports = { fetchToday, todayIso, LEDGER_DIR, ANALYSIS_URL, config };

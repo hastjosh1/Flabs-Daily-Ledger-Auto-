@@ -156,13 +156,25 @@ function localTodayIso() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+// Base URL of the local flabs-fetch server. Two run modes:
+//   • Served BY that server (open http://<pc>:8787/ in a browser) — talk to the
+//     same origin, so it also works from another device on the LAN.
+//   • Opened as a plain file:// page — fall back to localhost:8787.
+function flabsServerBase() {
+  try {
+    if (typeof location !== "undefined" && /^https?:$/.test(location.protocol)) {
+      return location.origin;
+    }
+  } catch (e) {}
+  return "http://127.0.0.1:8787";
+}
+
 // Ask the local flabs-fetch server (server.js, started alongside the fetch
 // tool) to pull a brand-new sheet right now. Returns null if the server isn't
 // running or the fetch failed — callers fall back to the last-cached sheet.
-const FLABS_SERVER_URL = "http://127.0.0.1:8787/fetch-today";
 async function fetchFlabsLive() {
   try {
-    const res = await fetch(FLABS_SERVER_URL);
+    const res = await fetch(flabsServerBase() + "/fetch-today");
     const data = await res.json();
     if (!res.ok || data.error || !data.b64) return null;
     return data;
@@ -230,6 +242,7 @@ export default function App() {
   const [theme, setTheme] = useState("light");
   const [editingSavedDate, setEditingSavedDate] = useState(null);
   const [toast, setToast] = useState(null);
+  const [lastSavedAt, setLastSavedAt] = useState(null); // ms epoch of last save (auto or manual)
   const [fileName, setFileName] = useState("");
   const fileInputRef = useRef(null);
   const importFileRef = useRef(null);
@@ -308,7 +321,7 @@ export default function App() {
           dueRegister,
           records,
         };
-        const res = await fetch("http://127.0.0.1:8787/backup", {
+        const res = await fetch(flabsServerBase() + "/backup", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
@@ -353,6 +366,87 @@ export default function App() {
       flabsFetchingRef.current = false;
     }
   }
+
+  // ---- live auto-import: the always-on server polls Flabs on its own and
+  // pushes a Server-Sent Event whenever a NEW patient appears. We subscribe
+  // once and merge each pushed sheet in automatically (no Alt+L), then fire a
+  // desktop notification. The handler is kept in a ref so the long-lived
+  // EventSource always sees the current rows/assignments (no stale closure).
+  const liveImportRef = useRef(() => {});
+  liveImportRef.current = (payload, names) => {
+    try {
+      handleFile(flabsSheetAsFile(payload));
+    } catch (e) {}
+    notifyNewPatients(names || []);
+  };
+  useEffect(() => {
+    if (!ready || typeof window === "undefined" || typeof EventSource === "undefined") return;
+    // ask for notification permission once (toast is the always-on fallback)
+    try {
+      if (typeof Notification !== "undefined" && Notification.permission === "default") {
+        Notification.requestPermission().catch(() => {});
+      }
+    } catch (e) {}
+    let es;
+    try {
+      es = new EventSource(flabsServerBase() + "/events");
+    } catch (e) {
+      return;
+    }
+    es.addEventListener("new-patients", (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (data && data.payload && data.payload.b64) {
+          liveImportRef.current(data.payload, data.names || []);
+        }
+      } catch (e) {}
+    });
+    // EventSource auto-reconnects on error; nothing to do but swallow it.
+    es.onerror = () => {};
+    return () => {
+      try {
+        es.close();
+      } catch (e) {}
+    };
+  }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function notifyNewPatients(names) {
+    const list = (names || []).filter(Boolean);
+    const label =
+      list.length === 0
+        ? "New patient added"
+        : `${list.length} new patient${list.length > 1 ? "s" : ""} added`;
+    const body =
+      list.slice(0, 5).join(", ") + (list.length > 5 ? ` +${list.length - 5} more` : "");
+    showToast(body ? `${label}: ${body}` : label, "ok");
+    // Native Android notification when running inside the Daily Ledger app
+    // (window.AndroidBridge is injected by the WebView wrapper). Works even
+    // when the web Notification API isn't available in the WebView.
+    try {
+      if (typeof window !== "undefined" && window.AndroidBridge && window.AndroidBridge.onNewPatients) {
+        window.AndroidBridge.onNewPatients(label, body || "Merged into today's ledger.");
+        return;
+      }
+    } catch (e) {}
+    try {
+      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+        new Notification(label, { body: body || "Merged into today's ledger." });
+      }
+    } catch (e) {}
+  }
+
+  // ---- auto-save: once a day is open, silently persist the record a few
+  // seconds after the last edit (assignment, due collection, expense, or a
+  // freshly auto-imported patient) so work is never lost between manual saves.
+  const autoSaveTimer = useRef(null);
+  useEffect(() => {
+    if (!ready || !billDateIso || rows.length === 0) return;
+    clearTimeout(autoSaveTimer.current);
+    autoSaveTimer.current = setTimeout(() => {
+      handleSave({ silent: true });
+    }, 2500);
+    return () => clearTimeout(autoSaveTimer.current);
+  }, [ready, billDateIso, rows, assignments, dueCollections, expenses]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- global keyboard shortcuts (keyboard-first workflow) ----
   const keyCtx = useRef({});
@@ -869,9 +963,10 @@ export default function App() {
 
   /* ---------------- save / load ---------------- */
 
-  async function handleSave() {
+  async function handleSave(opts = {}) {
+    const silent = opts === true || opts.silent === true;
     if (!billDateIso) {
-      showToast("Set a date for this day's accounting first.", "warn");
+      if (!silent) showToast("Set a date for this day's accounting first.", "warn");
       return;
     }
     const record = {
@@ -886,7 +981,7 @@ export default function App() {
     };
     const ok = await storageSet(K_RECORD(billDateIso), record);
     if (!ok) {
-      showToast("Saving failed — please try again.", "warn");
+      if (!silent) showToast("Saving failed — please try again.", "warn");
       return;
     }
     const nextIndex = [
@@ -937,12 +1032,15 @@ export default function App() {
     });
     await persistDueRegister(keep);
 
-    showToast(
-      `Saved the accounting for ${isoToDisplay(billDateIso)}.${
-        added > 0 ? ` ${added} due patient${added > 1 ? "s" : ""} added to the due list.` : ""
-      }`,
-      "ok"
-    );
+    setLastSavedAt(Date.now());
+    if (!silent) {
+      showToast(
+        `Saved the accounting for ${isoToDisplay(billDateIso)}.${
+          added > 0 ? ` ${added} due patient${added > 1 ? "s" : ""} added to the due list.` : ""
+        }`,
+        "ok"
+      );
+    }
   }
 
   async function openSavedRecord(dateIso) {
@@ -1150,6 +1248,7 @@ export default function App() {
             onSave={handleSave}
             onPrint={printReport}
             editingSavedDate={editingSavedDate}
+            lastSavedAt={lastSavedAt}
           />
         )}
 
@@ -1605,7 +1704,7 @@ function ImportScreen({
                             </>
                           )}
                         </td>
-                        <td>
+                        <td data-label="Doctor">
                           {r.manual ? (
                             <input
                               placeholder="Doctor (optional)"
@@ -1620,7 +1719,7 @@ function ImportScreen({
                             <span className="ldg-muted">—</span>
                           )}
                         </td>
-                        <td className="num mono">
+                        <td className="num mono" data-label="Net">
                           {r.manual ? (
                             <input
                               type="number"
@@ -1633,7 +1732,7 @@ function ImportScreen({
                             inr(r.net)
                           )}
                         </td>
-                        <td className="num mono">
+                        <td className="num mono" data-label="Paid">
                           {r.manual ? (
                             <input
                               type="number"
@@ -1646,7 +1745,7 @@ function ImportScreen({
                             inr(r.paid)
                           )}
                         </td>
-                        <td className={`num mono ${rDue > 0 ? "ldg-due-amt" : ""}`}>
+                        <td className={`num mono ${rDue > 0 ? "ldg-due-amt" : ""}`} data-label="Due">
                           {r.manual ? (
                             <input
                               type="number"
@@ -1661,7 +1760,7 @@ function ImportScreen({
                             "—"
                           )}
                         </td>
-                        <td>
+                        <td data-label="Received by">
                           <div className="ldg-receive-cell">
                             {isFullyDue ? (
                               rDue > 0 ? (
@@ -1779,8 +1878,16 @@ function SummaryScreen({
   onSave,
   onPrint,
   editingSavedDate,
+  lastSavedAt,
 }) {
   const pendingReg = dueRegister.filter((e) => !e.cleared);
+  const savedClock = lastSavedAt
+    ? new Date(lastSavedAt).toLocaleTimeString("en-IN", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+      })
+    : null;
   return (
     <main className="ldg-main">
       <section className="ldg-ledgerstrip">
@@ -2069,6 +2176,11 @@ function SummaryScreen({
           <ChevronLeft size={15} /> Back to patients
         </button>
         <div className="ldg-actions-group">
+          {savedClock && (
+            <span className="ldg-autosaved" title="Auto-saves a few seconds after each change">
+              <Check size={13} /> Auto-saved {savedClock}
+            </span>
+          )}
           <button className="ldg-ghostbtn" onClick={onPrint}>
             <Printer size={15} /> Save as PDF / print
           </button>
@@ -3008,7 +3120,13 @@ function Style() {
       .ldg-toast--warn { background: #7A521B; }
       @keyframes ldg-toast-in { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
 
-      .ldg-actions-group { display: flex; gap: 8px; flex-wrap: wrap; }
+      .ldg-actions-group { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+      .ldg-autosaved {
+        display: inline-flex; align-items: center; gap: 4px;
+        font-size: 12px; color: var(--teal-deep, #0A5647); opacity: .85;
+        font-family: "IBM Plex Mono", monospace; white-space: nowrap;
+      }
+      .is-dark .ldg-autosaved { color: #6FD9BE; }
 
       /* ---- net accounting day-book ---- */
       .ldg-add-patient-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 0 4px; }
@@ -3087,6 +3205,68 @@ function Style() {
         .ldg-figure { border-right: none; border-bottom: 1px dashed var(--hairline-strong); }
         .ldg-topbar { padding: 14px; }
         .ldg-main { padding: 14px; }
+
+        /* ---- phone: turn the wide tables into one card per row ---- */
+        .ldg-table-wrap { overflow-x: visible; }
+        .ldg-table, .ldg-table tbody { display: block; width: 100%; }
+        .ldg-table thead { display: none; }
+        .ldg-table tr {
+          display: block;
+          border: 1px solid var(--hairline-strong);
+          border-radius: 12px;
+          padding: 8px 12px 10px;
+          margin-bottom: 10px;
+          background: #fff;
+        }
+        .is-dark .ldg-table tr { background: #1E241F; }
+        .ldg-table td {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          padding: 7px 0;
+          border-bottom: 1px dashed var(--hairline);
+          text-align: right;
+          font-size: 14px;
+        }
+        .ldg-table tr td:last-child { border-bottom: none; }
+        .ldg-table td::before {
+          content: attr(data-label);
+          font-weight: 600;
+          font-size: 11px;
+          text-transform: uppercase;
+          letter-spacing: 0.04em;
+          color: #8a8f8b;
+          text-align: left;
+          flex: 0 0 auto;
+        }
+        /* first cell = patient name: full-width card title, no label */
+        .ldg-table td:first-child {
+          display: block;
+          text-align: left;
+          padding-top: 2px;
+          border-bottom: 1px solid var(--hairline-strong);
+          margin-bottom: 4px;
+        }
+        .ldg-table td:first-child::before { display: none; }
+        .ldg-patient-name { font-size: 15px; font-weight: 600; }
+        /* the receiver dropdown gets its own full-width row */
+        .ldg-table td[data-label="Received by"] {
+          flex-direction: column;
+          align-items: stretch;
+          text-align: left;
+        }
+        .ldg-table td[data-label="Received by"]::before { margin-bottom: 5px; }
+        .ldg-receive-cell { width: 100%; align-items: stretch; }
+        .ldg-table select { width: 100%; }
+        .ldg-manual-name-cell { width: 100%; }
+        .ldg-table tr.is-manual input.num-input { width: 100%; text-align: right; }
+        .ldg-table input { font-size: 15px; padding: 8px 10px; }
+        .ldg-table select { font-size: 15px; padding: 8px 10px; }
+
+        /* nav tabs: split the width evenly so all four fit the screen */
+        .ldg-nav { gap: 2px; padding: 3px; }
+        .ldg-navbtn { flex: 1 1 0; min-width: 0; justify-content: center; padding: 8px 4px; font-size: 12px; gap: 4px; }
       }
     `}</style>
   );

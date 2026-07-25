@@ -1,0 +1,33 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.accuratelab.dailyledger'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.accuratelab.dailyledger'
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '1.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+// Framework-only app: no AndroidX / Material dependencies, so the build needs
+// nothing beyond the Android platform already installed in the SDK.
+dependencies {
+}
